@@ -20,7 +20,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, CONF_STATION_ID, CONF_STATION_NAME, DOMAIN
+from .const import ATTRIBUTION, DOMAIN
 from .coordinator import (
     DailyForecast,
     DwdMosmixDataUpdateCoordinator,
@@ -52,14 +52,12 @@ class DwdWeatherEntity(CoordinatorEntity[DwdMosmixDataUpdateCoordinator], Weathe
 
     def __init__(self, coordinator: DwdMosmixDataUpdateCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
-        station_id = entry.data[CONF_STATION_ID]
-        station_name = entry.data.get(CONF_STATION_NAME, station_id)
-        self._attr_unique_id = f"{DOMAIN}_{station_id}"
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, station_id)},
-            name=station_name,
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
             manufacturer="Deutscher Wetterdienst",
-            model="MOSMIX_L",
+            model="MOSMIX_L (positionsinterpoliert)",
             entry_type=DeviceEntryType.SERVICE,
         )
 
@@ -123,9 +121,16 @@ class DwdWeatherEntity(CoordinatorEntity[DwdMosmixDataUpdateCoordinator], Weathe
         if not data:
             return {}
         return {
-            "station_id": data.station_id,
-            "station_name": data.station_name,
             "issue_time": data.issue_time.isoformat() if data.issue_time else None,
+            "stations": [
+                {
+                    "station_id": s.station_id,
+                    "station_name": s.station_name,
+                    "distance_km": round(s.distance_km, 1),
+                    "weight": round(s.weight, 3),
+                }
+                for s in data.stations
+            ],
         }
 
     async def async_forecast_daily(self) -> list[Forecast] | None:

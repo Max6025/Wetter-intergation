@@ -7,23 +7,32 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    CONF_DISTANCE_KM,
     CONF_STATION_ID,
     CONF_STATION_NAME,
+    CONF_STATIONS,
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL_MINUTES,
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import DwdMosmixDataUpdateCoordinator
+from .coordinator import DwdMosmixDataUpdateCoordinator, StationRef
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     update_minutes = entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_MINUTES)
+    stations = [
+        StationRef(
+            station_id=station[CONF_STATION_ID],
+            station_name=station[CONF_STATION_NAME],
+            distance_km=station[CONF_DISTANCE_KM],
+        )
+        for station in entry.data[CONF_STATIONS]
+    ]
 
     coordinator = DwdMosmixDataUpdateCoordinator(
         hass,
-        station_id=entry.data[CONF_STATION_ID],
-        station_name=entry.data.get(CONF_STATION_NAME, entry.data[CONF_STATION_ID]),
+        stations=stations,
         update_interval=timedelta(minutes=update_minutes),
     )
     await coordinator.async_config_entry_first_refresh()

@@ -13,28 +13,27 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    CONF_DISTANCE_KM,
+    CONF_LATITUDE,
+    CONF_LONGITUDE,
     CONF_STATION_ID,
     CONF_STATION_NAME,
+    CONF_STATIONS,
     CONF_UPDATE_INTERVAL,
     DEFAULT_NAME,
     DEFAULT_UPDATE_INTERVAL_MINUTES,
     DOMAIN,
+    STATION_COUNT,
 )
-from .stations import DwdStation, StationCatalogError, async_fetch_station_catalog, nearest_stations
+from .stations import StationCatalogError, async_fetch_station_catalog, nearest_stations
 
 _LOGGER = logging.getLogger(__name__)
 
-STATION_CANDIDATE_COUNT = 5
-
 
 class DwdWeatherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle setup: user picks a location, we find the nearest DWD station."""
+    """Set up by picking a location; nearby DWD stations are resolved automatically."""
 
     VERSION = 1
-
-    def __init__(self) -> None:
-        self._name: str = DEFAULT_NAME
-        self._candidates: list[DwdStation] = []
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
@@ -43,22 +42,38 @@ class DwdWeatherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             location = user_input["location"]
             latitude = location["latitude"]
             longitude = location["longitude"]
-            self._name = user_input.get("name") or DEFAULT_NAME
+            name = user_input.get("name") or DEFAULT_NAME
+
+            unique_id = f"{round(latitude, 4)}_{round(longitude, 4)}"
+            await self.async_set_unique_id(unique_id)
+            self._abort_if_unique_id_configured()
 
             session = async_get_clientsession(self.hass)
             try:
-                stations = await async_fetch_station_catalog(session)
+                catalog = await async_fetch_station_catalog(session)
             except StationCatalogError:
                 _LOGGER.exception("Failed to fetch DWD station catalog")
                 errors["base"] = "cannot_connect"
             else:
-                self._candidates = nearest_stations(
-                    stations, latitude, longitude, STATION_CANDIDATE_COUNT
-                )
-                if not self._candidates:
+                nearby = nearest_stations(catalog, latitude, longitude, STATION_COUNT)
+                if not nearby:
                     errors["base"] = "no_stations_found"
                 else:
-                    return await self.async_step_station()
+                    return self.async_create_entry(
+                        title=name,
+                        data={
+                            CONF_LATITUDE: latitude,
+                            CONF_LONGITUDE: longitude,
+                            CONF_STATIONS: [
+                                {
+                                    CONF_STATION_ID: station.station_id,
+                                    CONF_STATION_NAME: station.name,
+                                    CONF_DISTANCE_KM: station.distance_km,
+                                }
+                                for station in nearby
+                            ],
+                        },
+                    )
 
         schema = vol.Schema(
             {
@@ -73,43 +88,6 @@ class DwdWeatherConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
-
-    async def async_step_station(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        if user_input is not None:
-            station_id = user_input["station_id"]
-            station = next((s for s in self._candidates if s.station_id == station_id), None)
-
-            await self.async_set_unique_id(station_id)
-            self._abort_if_unique_id_configured()
-
-            station_name = station.name if station else station_id
-            return self.async_create_entry(
-                title=f"{self._name} ({station_name})",
-                data={
-                    CONF_STATION_ID: station_id,
-                    CONF_STATION_NAME: station_name,
-                },
-            )
-
-        options = [
-            selector.SelectOptionDict(
-                value=station.station_id,
-                label=f"{station.name} ({station.station_id}) – {station.distance_km:.1f} km",
-            )
-            for station in self._candidates
-        ]
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    "station_id", default=options[0]["value"]
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=options, mode=selector.SelectSelectorMode.LIST
-                    )
-                )
-            }
-        )
-        return self.async_show_form(step_id="station", data_schema=schema)
 
     @staticmethod
     @callback
