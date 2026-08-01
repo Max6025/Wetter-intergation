@@ -1,0 +1,38 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "DWD Wetter – Standort",
+        "description": "Wähle auf der Karte den Standort, für den Wettervorhersagen von der offiziellen DWD-MOSMIX-Schnittstelle abgerufen werden sollen. Die nächstgelegene DWD-Vorhersagestation wird automatisch ermittelt.",
+        "data": {
+          "location": "Standort",
+          "name": "Name der Integration"
+        }
+      },
+      "station": {
+        "title": "DWD-Wetterstation wählen",
+        "description": "Wähle die passende DWD-Vorhersagestation für deinen Standort.",
+        "data": {
+          "station_id": "Wetterstation"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung zum DWD-Stationskatalog fehlgeschlagen.",
+      "no_stations_found": "Es wurden keine DWD-Stationen in der Nähe gefunden."
+    },
+    "abort": {
+      "already_configured": "Diese DWD-Station ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "DWD Wetter – Optionen",
+        "data": {
+          "update_interval_minutes": "Aktualisierungsintervall (Minuten)"
+        }
+      }
+    }
+  }
+}

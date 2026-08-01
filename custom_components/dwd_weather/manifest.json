@@ -1,0 +1,12 @@
+{
+  "domain": "dwd_weather",
+  "name": "DWD Wetter (MOSMIX)",
+  "codeowners": ["@max6025"],
+  "config_flow": true,
+  "documentation": "https://github.com/max6025/wetter-intergation",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/max6025/wetter-intergation/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

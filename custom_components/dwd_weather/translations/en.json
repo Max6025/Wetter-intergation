@@ -1,0 +1,38 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "DWD Weather – Location",
+        "description": "Pick the location on the map for which weather forecasts should be fetched from the official DWD MOSMIX interface. The nearest DWD forecast station is determined automatically.",
+        "data": {
+          "location": "Location",
+          "name": "Integration name"
+        }
+      },
+      "station": {
+        "title": "Choose DWD weather station",
+        "description": "Choose the appropriate DWD forecast station for your location.",
+        "data": {
+          "station_id": "Weather station"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the DWD station catalog.",
+      "no_stations_found": "No nearby DWD stations were found."
+    },
+    "abort": {
+      "already_configured": "This DWD station is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "DWD Weather – Options",
+        "data": {
+          "update_interval_minutes": "Update interval (minutes)"
+        }
+      }
+    }
+  }
+}

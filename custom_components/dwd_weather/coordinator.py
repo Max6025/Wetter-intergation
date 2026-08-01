@@ -1,0 +1,213 @@
+"""DataUpdateCoordinator for the DWD Wetter (MOSMIX) integration."""
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.sun import is_up
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .condition import determine_condition
+from .const import DEFAULT_UPDATE_INTERVAL, MAX_FORECAST_HOURS
+from .mosmix import MosmixError, MosmixForecast, async_fetch_mosmix_kmz, parse_mosmix_kmz
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class HourlyForecast:
+    """A single hourly (or 3-hourly, beyond ~78h) MOSMIX forecast step."""
+
+    datetime: datetime
+    condition: str
+    native_temperature: float | None
+    native_dew_point: float | None
+    native_pressure: float | None
+    native_wind_speed: float | None
+    native_wind_gust_speed: float | None
+    wind_bearing: float | None
+    native_precipitation: float | None
+    precipitation_probability: float | None
+    humidity: float | None
+    cloud_coverage: float | None
+
+
+@dataclass
+class DailyForecast:
+    """A single day aggregated from hourly MOSMIX forecast steps."""
+
+    datetime: datetime
+    condition: str
+    native_temperature: float | None
+    native_templow: float | None
+    native_precipitation: float | None
+    precipitation_probability: float | None
+    native_wind_speed: float | None
+    wind_bearing: float | None
+
+
+@dataclass
+class DwdWeatherData:
+    """Fully processed MOSMIX forecast data for one station."""
+
+    station_id: str
+    station_name: str
+    issue_time: datetime | None
+    current: HourlyForecast | None
+    hourly: list[HourlyForecast]
+    daily: list[DailyForecast]
+
+
+def _dew_point_to_humidity(temp_c: float | None, dew_point_c: float | None) -> float | None:
+    """Approximate relative humidity (%) from temperature and dew point (Magnus formula)."""
+    if temp_c is None or dew_point_c is None:
+        return None
+
+    def sat_vapor(t: float) -> float:
+        return 6.112 * math.exp((17.62 * t) / (243.12 + t))
+
+    try:
+        humidity = 100 * sat_vapor(dew_point_c) / sat_vapor(temp_c)
+    except (ZeroDivisionError, OverflowError):
+        return None
+    return max(0.0, min(100.0, humidity))
+
+
+class DwdMosmixDataUpdateCoordinator(DataUpdateCoordinator[DwdWeatherData]):
+    """Fetches and parses the official DWD MOSMIX_L product for one station."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        station_id: str,
+        station_name: str,
+        update_interval: timedelta = DEFAULT_UPDATE_INTERVAL,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"DWD MOSMIX {station_id}",
+            update_interval=update_interval,
+        )
+        self.station_id = station_id
+        self.station_name = station_name
+
+    async def _async_update_data(self) -> DwdWeatherData:
+        session = async_get_clientsession(self.hass)
+        try:
+            raw = await async_fetch_mosmix_kmz(session, self.station_id)
+            forecast = await self.hass.async_add_executor_job(parse_mosmix_kmz, raw)
+        except MosmixError as err:
+            raise UpdateFailed(str(err)) from err
+
+        return self._build_weather_data(forecast)
+
+    def _build_weather_data(self, forecast: MosmixForecast) -> DwdWeatherData:
+        hourly: list[HourlyForecast] = []
+
+        for index, ts in enumerate(forecast.timesteps[:MAX_FORECAST_HOURS]):
+            temp_k = forecast.value("TTT", index)
+            temp_c = temp_k - 273.15 if temp_k is not None else None
+            dew_k = forecast.value("Td", index)
+            dew_c = dew_k - 273.15 if dew_k is not None else None
+            pressure_pa = forecast.value("PPPP", index)
+            pressure_hpa = pressure_pa / 100 if pressure_pa is not None else None
+            wind_speed = forecast.value("FF", index)
+            wind_gust = forecast.value("FX1", index)
+            if wind_gust is None:
+                wind_gust = forecast.value("FXh", index)
+            wind_bearing = forecast.value("DD", index)
+            cloud_cover = forecast.value("Neff", index)
+            if cloud_cover is None:
+                cloud_cover = forecast.value("N", index)
+            ww = forecast.value("ww", index)
+            precipitation = forecast.value("RR1c", index)
+            if precipitation is None:
+                precipitation = forecast.value("RRS1c", index)
+            precip_probability = forecast.value("R101", index)
+            if precip_probability is None:
+                precip_probability = forecast.value("wwP", index)
+            humidity = forecast.value("Rh", index)
+            if humidity is None:
+                humidity = _dew_point_to_humidity(temp_c, dew_c)
+
+            condition = determine_condition(ww, cloud_cover, is_up(self.hass, ts))
+
+            hourly.append(
+                HourlyForecast(
+                    datetime=ts,
+                    condition=condition,
+                    native_temperature=temp_c,
+                    native_dew_point=dew_c,
+                    native_pressure=pressure_hpa,
+                    native_wind_speed=wind_speed,
+                    native_wind_gust_speed=wind_gust,
+                    wind_bearing=wind_bearing,
+                    native_precipitation=precipitation,
+                    precipitation_probability=precip_probability,
+                    humidity=humidity,
+                    cloud_coverage=cloud_cover,
+                )
+            )
+
+        current = self._pick_current(hourly, dt_util.utcnow())
+        daily = self._build_daily(hourly)
+
+        return DwdWeatherData(
+            station_id=forecast.station_id,
+            station_name=forecast.station_name,
+            issue_time=forecast.issue_time,
+            current=current,
+            hourly=hourly,
+            daily=daily,
+        )
+
+    @staticmethod
+    def _pick_current(hourly: list[HourlyForecast], now: datetime) -> HourlyForecast | None:
+        if not hourly:
+            return None
+        past = [entry for entry in hourly if entry.datetime <= now]
+        return past[-1] if past else hourly[0]
+
+    @staticmethod
+    def _build_daily(hourly: list[HourlyForecast]) -> list[DailyForecast]:
+        by_date: dict[str, list[HourlyForecast]] = {}
+        for entry in hourly:
+            local_date = dt_util.as_local(entry.datetime).date().isoformat()
+            by_date.setdefault(local_date, []).append(entry)
+
+        daily: list[DailyForecast] = []
+        for _date_str, entries in sorted(by_date.items()):
+            entries.sort(key=lambda e: e.datetime)
+            temps = [e.native_temperature for e in entries if e.native_temperature is not None]
+            precs = [e.native_precipitation for e in entries if e.native_precipitation is not None]
+            probs = [
+                e.precipitation_probability
+                for e in entries
+                if e.precipitation_probability is not None
+            ]
+            winds = [e.native_wind_speed for e in entries if e.native_wind_speed is not None]
+
+            noon_entry = min(
+                entries,
+                key=lambda e: abs(dt_util.as_local(e.datetime).hour * 60 - 12 * 60),
+            )
+
+            daily.append(
+                DailyForecast(
+                    datetime=entries[0].datetime,
+                    condition=noon_entry.condition,
+                    native_temperature=max(temps) if temps else None,
+                    native_templow=min(temps) if temps else None,
+                    native_precipitation=sum(precs) if precs else None,
+                    precipitation_probability=max(probs) if probs else None,
+                    native_wind_speed=max(winds) if winds else None,
+                    wind_bearing=noon_entry.wind_bearing,
+                )
+            )
+        return daily
